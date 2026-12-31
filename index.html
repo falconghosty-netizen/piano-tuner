@@ -40,8 +40,9 @@
   <p class="cap">Octave</p><div id="octs" class="row"></div><p class="cap">Note</p><div id="names" class="row"></div></section>
 
 <section id="curve"><header><h2>Stretch curve</h2><button class="back">Close</button></header>
+  <div class="fields"><label>Stretch<select id="stretch"><option value="none">None, textbook pitch</option><option value="on">Typical piano</option></select></label></div>
   <p id="curve-say"></p><canvas id="plot" role="img" aria-label="Stretch curve"></canvas>
-  <div class="fields">
+  <div class="fields" id="shape-fields">
     <label>Bass matched by<select id="bass"></select></label>
     <label>Middle matched by<select id="mid"></select></label>
     <label>Treble matched by<select id="treble"></select></label></div>
@@ -71,7 +72,7 @@
 
 <section id="help"><header><h2>How to tune</h2><button class="back">Close</button></header>
   <ol>
-    <li><b>Measure the piano.</b> Tap Measure and play the notes it asks for, one string at a time with the others muted. It needs four or more; six is better.</li>
+    <li><b>Measure the piano.</b> Tap Measure and play the notes it asks for, one string at a time with the others muted. It needs four or more; six is better. Until you do, targets are plain textbook pitch.</li>
     <li><b>Pick where to start.</b> Any order works. Starting at A0 and going up is common. In Settings, “Going up” moves to the next note when you play it.</li>
     <li><b>Mute all but one string,</b> play the note, and bring the peak in the graph to the red line. Left of it is flat, right is sharp.</li>
     <li><b>Finish on the strip.</b> Blocks drift left when flat and right when sharp. Slow them until they stand still.</li>

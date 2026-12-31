@@ -3,9 +3,9 @@
   const T = Tuning, $ = id => document.getElementById(id), KEY = 'piano-tuner-now';
   const SEQUENCE = [24, 36, 48, 60, 72, 84], PRE = [];
   for (let m = 24; m <= 108; m++) if ([0, 4, 7].includes(m % 12)) PRE.push(m);
-  const fresh = () => ({ name: '', midi: 69, a4: 440, offset: 0, auto: 'off', zoom: '130', multi: 1, partials: {}, stiff: {}, bass: '8:4', mid: '4:2', treble: '4:1', done: {}, pre: {}, over: false, limit: 25, wound: 47 });
+  const fresh = () => ({ name: '', midi: 69, a4: 440, offset: 0, auto: 'off', zoom: '130', multi: 1, partials: {}, stiff: {}, bass: '8:4', mid: '4:2', treble: '4:1', done: {}, pre: {}, over: false, limit: 25, wound: 47, stretch: 'none' });
   let S = fresh();
-  const known = o => { const f = fresh(); if (o && typeof o === 'object') for (const k in f) if (o[k] !== undefined && typeof o[k] === typeof f[k]) f[k] = o[k]; f.midi = Math.max(21, Math.min(108, f.midi | 0)); return f; };
+  const known = o => { const f = fresh(); if (o && typeof o === 'object') for (const k in f) if (o[k] !== undefined && typeof o[k] === typeof f[k]) f[k] = o[k]; f.midi = Math.max(21, Math.min(108, f.midi | 0)); if (o && o.stretch === undefined && Object.keys(f.stiff).length) f.stretch = 'on'; return f; };
   const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
 
   // ---- targets ----
@@ -15,8 +15,8 @@
   const pull = (m = S.midi) => S.over && job?.kind !== 'pre' ? over[m - 21] : 0;
   const hz = (m, k) => T.target(m, k, { B, curve, a4: S.a4, offset: S.offset + pull(m) });
   function partialsOf(m) {
-    const main = mainPartial(m), extra = m < 36 ? [4, 8, 3, 6] : m < 60 ? [2, 3, 6, 4] : m < 72 ? [1, 3, 4, 2] : [2, 1];
-    return S.multi > 1 ? [main, ...extra.filter(k => k !== main)].slice(0, m < 72 ? 4 : 2) : [main];
+    const main = mainPartial(m), extra = m < 41 ? [4, 8, 3, 6] : m < 53 ? [2, 3, 6, 4] : m < 69 ? [1, 3, 4, 2] : [2, 1];
+    return S.multi > 1 ? [main, ...extra.filter(k => k !== main)].slice(0, m < 69 ? 4 : 2) : [main];
   }
   function retune() {
     if (engine) engine.select({ midi: S.midi, B, partials: partialsOf(S.midi).map(k => ({ k, hz: hz(S.midi, k) })) });
@@ -24,7 +24,9 @@
   function rebuild() { // after anything that moves the targets
     const mean = {};
     for (const m in S.stiff) mean[m] = Math.exp(S.stiff[m].reduce((a, b) => a + Math.log(b), 0) / S.stiff[m].length);
-    B = T.modelB(mean); curve = T.solveCurve(B, S);
+    B = T.modelB(mean);
+    // With no stretch, every note's own tuning partial sits exactly on textbook pitch, as in TuneLab with no tuning loaded.
+    curve = S.stretch === 'on' ? T.solveCurve(B, S) : Float64Array.from({ length: 88 }, (_, i) => -T.ih(mainPartial(21 + i), B[i]));
     over = T.overpull(S.pre, { limit: S.limit, bassLimit: Math.min(10, S.limit), wound: S.wound });
     retune(); info(); keep();
   }
@@ -110,7 +112,7 @@
     if (heard && heard.midi !== job.midi && heard.score > 0.25 && heard.margin > 1.4) { job.note = `That sounded like ${T.noteName(heard.midi)}.`; return; }
     const r = engine.measureStiffness(model());
     if (!r || !r.ok) { job.note = r?.why === 'few' ? `Not enough partials in ${name}. Try again, or pick a note next to it.` : `Didn’t get a clear reading of ${name}. Check only one string is sounding, then play it again.`; return; }
-    S.stiff[job.midi] = [...(S.stiff[job.midi] || []), r.B].slice(-4);
+    S.stiff[job.midi] = [...(S.stiff[job.midi] || []), r.B].slice(-4); S.stretch = 'on';
     const next = SEQUENCE.find(m => m > job.midi && !S.stiff[m]) ?? SEQUENCE.find(m => !S.stiff[m]);
     if (next === undefined) { job = null; rebuild(); act(); flags(); flash(`${name} kept. The stretch now fits this piano, from ${Object.keys(S.stiff).length} notes.`); return; }
     job.midi = next; job.note = `${name} kept (${r.used} partials).`; S.midi = next; rebuild(); drawKeys();
@@ -140,6 +142,7 @@
   function lockStep(r) {
     const now = performance.now();
     if (r.state !== 'ok' || r.cents === undefined || r.sigma > 1 || now - lockAt < 350) return;
+    if (r.strings?.length > 1 || r.farOff || !engine.coarse || engine.coarse.score < 0.2) return; // some other note, or strings that disagree
     lockAt = now; if (Math.abs(r.cents) < 0.03) return;
     S.offset = Math.round((S.offset + r.cents) * 100) / 100; retune(); info(); keep();
   }
@@ -163,8 +166,8 @@
   const say = text => { if (text !== saidNow) { saidNow = text; $('say').textContent = text; } };
   function info() {
     const k = mainPartial(S.midi), put = (id, t) => { $(id).textContent = t; };
-    put('i-name', S.name || (Object.keys(S.stiff).length ? 'Unsaved piano' : 'Average piano')); put('i-partial', ordinal(k)); put('i-hz', hz(S.midi, k).toFixed(2) + ' Hz');
-    put('i-offset', S.offset ? 'Offset ' + signed(S.offset, 2) + '¢' : ''); put('i-curve', 'Stretch ' + signed(T.stretch(S.midi, k, B, curve), 2) + '¢' + (pull() ? ', over-pull ' + signed(pull()) + '¢' : ''));
+    put('i-name', S.name || (Object.keys(S.stiff).length ? 'Unsaved piano' : S.stretch === 'on' ? 'Typical piano' : 'Not measured yet')); put('i-partial', ordinal(k)); put('i-hz', hz(S.midi, k).toFixed(2) + ' Hz');
+    put('i-offset', `A4 = ${S.a4} Hz` + (S.offset ? ', offset ' + signed(S.offset, 2) + '¢' : '')); put('i-curve', (S.stretch === 'on' ? 'Stretch ' + signed(T.stretch(S.midi, k, B, curve), 2) + '¢' : 'No stretch') + (pull() ? ', over-pull ' + signed(pull()) + '¢' : ''));
     put('i-auto', { off: 'Manual note', up: 'Auto up', down: 'Auto down', both: 'Auto nearby', all: 'Auto any' }[S.auto]);
     put('note', T.noteName(S.midi));
     if (tone) tone.frequency.value = hz(S.midi, k);
@@ -200,7 +203,7 @@
     if (r.state === 'unsure') return say(`Too weak or unclear to read. Play ${name} again, nearer the microphone.`);
     if (live && !good) return say(c < 0 ? 'Flat. Tighten a little.' : 'Sharp. Loosen a little.');
     if (good) return say('In tune. Check the strip is standing still.');
-    say(`Play ${name}.`);
+    say(`Play ${name}.` + (S.stretch === 'on' ? '' : ' Targets are textbook pitch. Tap Measure to fit them to your piano.'));
   }
 
   // ---- drawing ----
@@ -268,6 +271,7 @@
     const db = 20 * Math.log10((reading.level || 0) + 1e-9), lv = Math.max(0, Math.min(1, (db + 70) / 65));
     g.fillStyle = colours.level; g.fillRect(w - 11, base - lv * base, 11, lv * base);
   }
+  const shape = () => S.stretch === 'on' ? curve : new Float64Array(88);
   const WHITES = []; for (let m = 21; m <= 108; m++) if (!T.isBlack(m)) WHITES.push(m);
   function drawKeys() {
     const p = pen('keys'); if (!p) return;
@@ -282,6 +286,7 @@
     choose(m);
   };
   function drawPlot() {
+    const curve = shape();
     const p = pen('plot'); if (!p) return;
     const { g, w, h } = p, lo = Math.min(-10, Math.floor(Math.min(...curve) / 10) * 10), hi = Math.max(20, Math.ceil(Math.max(...curve) / 10) * 10);
     const Y = c => 12 + (hi - c) / (hi - lo) * (h - 40), X = i => 40 + i / 87 * (w - 52);
@@ -329,9 +334,13 @@
   for (const [id, list] of [['bass', ['10:5', '8:4', '6:3', '4:2', '6:2']], ['mid', ['6:3', '4:2', '2:1', '3:1']], ['treble', ['4:2', '2:1', '3:1', '4:1', '8:2']]]) {
     $(id).append(...list.map(v => new Option(`${v} ${KIND[T.INTERVALS[v]]}`, v))); $(id).onchange = e => { S[id] = e.target.value; rebuild(); curveScreen(); };
   }
+  $('stretch').onchange = e => { S.stretch = e.target.value; rebuild(); curveScreen(); };
   function curveScreen() {
     const n = Object.keys(S.stiff).length;
-    $('curve-say').textContent = (n ? `Fitted to ${n} measured ${n === 1 ? 'note' : 'notes'}${n < 4 ? '. Measure at least 4 for a good fit' : ''}. ` : 'This is the curve for a typical piano. Tap Measure on the main screen to fit it to yours. ') + `Lowest note ${signed(curve[0])} cents, highest ${signed(curve[87])}.`;
+    $('stretch').options[1].text = n ? 'Fitted to this piano' : 'Typical piano'; $('stretch').value = S.stretch;
+    $('curve-say').textContent = S.stretch !== 'on' ? 'Every note is aimed at textbook pitch. Most pianos sound better with some stretch: tap Measure on the main screen, or choose Typical piano here.'
+      : (n ? `Fitted to ${n} measured ${n === 1 ? 'note' : 'notes'}${n < 4 ? '. Measure at least 4 for a good fit' : ''}. ` : 'This is a typical piano, not yours. Tap Measure on the main screen to fit it. ') + `Lowest note ${signed(curve[0])} cents, highest ${signed(curve[87])}.`;
+    $('shape-fields').hidden = S.stretch !== 'on';
     for (const id of ['bass', 'mid', 'treble']) $(id).value = S[id];
     const list = Object.keys(S.stiff).map(m => { const b = document.createElement('button'); b.textContent = `${T.noteName(+m)}  ×`; b.setAttribute('aria-label', `Remove ${T.noteName(+m)}`); b.onclick = () => { delete S.stiff[m]; rebuild(); curveScreen(); }; return b; });
     $('measured').replaceChildren(...(list.length ? list : ['None yet.'])); drawPlot();
@@ -349,7 +358,7 @@
   $('auto').onchange = e => { S.auto = e.target.value; info(); keep(); };
   $('zoom').onchange = e => { S.zoom = e.target.value; keep(); };
   $('multi').onchange = e => { S.multi = +e.target.value; retune(); keep(); };
-  const part = d => { const k = Math.max(1, Math.min(12, mainPartial(S.midi) + d)); if (hz(S.midi, k) < 9000) S.partials[S.midi] = k; retune(); info(); keep(); settingsScreen(); };
+  const part = d => { const k = Math.max(1, Math.min(12, mainPartial(S.midi) + d)); if (hz(S.midi, k) < 9000) S.partials[S.midi] = k; rebuild(); settingsScreen(); };
   $('part-less').onclick = () => part(-1); $('part-more').onclick = () => part(1);
   $('offset-zero').onclick = () => { S.offset = 0; rebuild(); settingsScreen(); };
   $('over').onclick = () => { S.over = !S.over; rebuild(); settingsScreen(); };

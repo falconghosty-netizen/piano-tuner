@@ -10,19 +10,25 @@
       this.fs = fs; this.ring = new D.Ring(fs * 6);
       this.onset = -1; this.block = Math.round(fs * 0.01); this.acc = 0; this.count = 0;
       this.fast = 0; this.slow = 1e-9; this.level = 0; this.strikes = 0; this.quietest = 1e-9;
-      this.bands = []; this.held = null; this.loudest = 0;
+      this.bands = []; this.recent = []; this.stopped = false; this.hush = 0; this.held = null; this.good = null; this.loudest = 0;
     }
     // midi: selected note. partials: [{k, hz}], the first is the one read out. detune(cents): coarse pitch helper.
     select({ midi, partials, B }) {
-      const same = this.midi === midi;
+      const same = this.midi === midi, was = this.bands[0];
+      const moved = same && was && was.k === partials[0].k ? 1200 * Math.log2(was.f0 / partials[0].hz) : null;
       this.midi = midi; this.B = B;
       this.bands = partials.map(p => {
         const old = this.bands.find(b => Math.abs(b.f0 - p.hz) < 1e-6);
         if (old) { old.k = p.k; return old; }
         const b = new D.Band(this.fs, p.hz, this.ring); b.k = p.k; return b;
       });
-      if (!same) { this.held = null; this.loudest = 0; this.coarse = null; }
-      else this.held = null;
+      if (!same) this.coarse = null;
+      if (moved === null) { this.held = null; this.loudest = 0; this.good = null; this.stopped = false; }
+      else { // same string, new target: what was heard still stands, measured from the new place
+        if (this.held) this.held = { ...this.held, cents: this.held.cents + moved };
+        if (this.good !== null) this.good += moved;
+        if (this.coarse && moved) this.coarse = { ...this.coarse, cents: this.coarse.cents + moved };
+      }
     }
     push(x) {
       this.ring.push(x);
@@ -36,9 +42,14 @@
           const at = this.ring.total - x.length + i + 1;
           // A strike: sudden rise over the recent level, and clearly above the quietest the room gets.
           if (e > this.slow * 5 && e > this.quietest * 12 && e > 1e-7 && at - this.onset > 0.12 * this.fs) {
-            this.onset = at - this.block; this.strikes++; this.held = null; this.coarse = null; this.loudest = 0; this.slow = e;
+            this.onset = at - this.block; this.strikes++; this.held = null; this.coarse = null; this.loudest = 0; this.good = null; this.stopped = false; this.hush = 0; this.recent = []; this.slow = e;
           }
           this.slow += (e > this.slow ? 0.25 : 0.06) * (e - this.slow);
+          this.recent.push(e); if (this.recent.length > 30) this.recent.shift();
+          if (at - this.onset > 0.35 * this.fs && this.recent.length === 30) {
+            let now = 0, then = 0; for (let j = 0; j < 5; j++) { then += this.recent[j]; now += this.recent[25 + j]; }
+            if (now < then / 20) { this.hush = at; this.recent = []; }
+          }
           this.quietest = Math.max(1e-10, e < this.quietest ? e : this.quietest * 1.002);
         }
       }
@@ -147,6 +158,7 @@
       out.spectrum = band.spectrum(Math.min(max, Math.max(room, 0.25)), 4);
       if (since > 14) return out;
       out.state = 'listening';
+      if (this.midi < 80 && this.damped(band)) return out; // higher notes die away about as fast as a damper stops them
       const shortest = Math.max(0.12, 40 / band.rate);
       if (room < shortest) return out;
       if (model && since > 0.3 && (!this.coarse || (this.coarse.at < 0.8 && since > 0.95))) {
@@ -164,7 +176,10 @@
           let c = ps[0];
           if (guide !== null && Math.abs(c.cents - guide) > 60) c = ps.find(p => Math.abs(p.cents - guide) <= 60) || c;
           const near = pick && ps.find(p => Math.abs(p.cents - pick.cents) < 3 * Math.hypot(p.sigma, pick.sigma) + 0.35);
-          if (!pick) pick = { ...c, len }; else if (near) pick = { ...near, len }; else break;
+          if (!pick) pick = { ...c, len }; else if (near) pick = { ...near, len };
+          // Two strings briefly cancelling out leave a faint moment with a false pitch. The longer listen is the true one.
+          else if (pick.power < ps[0].power / 6 && Math.abs(ps[0].cents - pick.cents) < 8) pick = { ...ps[0], len };
+          else break;
         } else if (pick) break;
         if (room <= T0) break;
       }
@@ -172,8 +187,14 @@
       pick.sigma = Math.max(0.05, pick.sigma);
       this.loudest = Math.max(this.loudest, pick.power);
       if (pick.power < this.loudest / (this.midi < 84 ? 3e4 : 1e3) && this.held) return out; // nearly died away: keep the good reading
+      this.blur = 0;
+      const strings = this.strings(band, room, pick.cents);
+      if (this.blur) { pick.cents = strings[0]; pick.sigma = Math.hypot(pick.sigma, this.blur); }
+      // A string never jumps in pitch as it fades. If a much weaker sound turns up somewhere else, the note was damped and
+      // this is only what it left behind.
+      if (strings.length < 2 && this.good !== null && this.held && pick.power < this.loudest / 50 && Math.abs(pick.cents - this.good) > 8) return out;
+      this.good = pick.cents; out.strings = strings;
       out.state = 'ok'; out.cents = pick.cents; out.sigma = pick.sigma;
-      out.strings = this.strings(band, room, pick.cents);
       if (out.strings.length > 1) { // name the string nearest the short-term reading, and never call this "in tune"
         out.cents = out.strings.reduce((a, b) => Math.abs(b - pick.cents) < Math.abs(a - pick.cents) ? b : a);
         this.held = null; out.held = null; return out;
@@ -182,6 +203,17 @@
       if (!this.held || pick.sigma <= this.held.sigma * 1.5) this.held = { cents: pick.cents, sigma: pick.sigma };
       out.held = this.held;
       return out;
+    }
+
+    // Has the note been stopped, by letting go of the key? Then the whole sound drops at once, and the part around this
+    // partial with it. Strings beating against each other only dip a partial at a time, and a voice nearby stopping
+    // leaves the note itself alone. Whatever hums on afterwards is not this note.
+    damped(band) {
+      if (this.hush && !this.stopped) {
+        const ago = (this.ring.total - this.hush) / this.fs;
+        if (ago > 0.08 + band.delay) { this.stopped = band.loudness(0.06) < band.loudness(0.1, ago + 0.25) / 4; this.hush = 0; }
+      }
+      return this.stopped;
     }
 
     // Strings of one note sounding together show as separate peaks over a long listen. A pin being turned also smears the
@@ -196,7 +228,16 @@
       if (!older || !newer) return [about];
       const change = close.map(p => 10 * Math.log10(at(newer, p.cents) / at(older, p.cents)));
       if (Math.max(...change) - Math.min(...change) > 9) return [about];
-      return close.map(p => p.cents).sort((a, b) => a - b);
+      // One string whose loudness wobbles also splits into two peaks, about as close as this length of sound can separate.
+      // Those are one string, and its pitch is the middle of them.
+      const out = [];
+      for (const p of close.sort((a, b) => a.cents - b.cents)) {
+        const q = out[out.length - 1];
+        if (q && (p.cents - q.top) * band.f0 / 1731 < 2.5 / s.T) { q.cents = (q.cents * q.power + p.cents * p.power) / (q.power + p.power); q.power += p.power; q.top = p.cents; }
+        else out.push({ cents: p.cents, power: p.power, low: p.cents, top: p.cents });
+      }
+      if (out.length === 1) this.blur = (out[0].top - out[0].low) / 4;
+      return out.map(q => q.cents);
     }
 
     // Stiffness of the string just struck. Walks up the partials, refining the prediction as it goes.

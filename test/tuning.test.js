@@ -7,6 +7,11 @@ test('note names and textbook pitch', () => {
   near(T.freqET(47) * 4, 493.883, 0.01, 'B2 4th partial, as in the photo');
 });
 
+test('partials change over where TuneLab changes', () => {
+  const at = n => T.defaultPartial([...Array(88).keys()].map(i => i + 21).find(m => T.noteName(m) === n));
+  assert.deepEqual(['A0', 'E2', 'F2', 'B2', 'E3', 'F3', 'G#4', 'A4', 'A#5', 'D7'].map(at), [6, 6, 4, 4, 4, 2, 2, 1, 1, 1]);
+});
+
 test('with no stiffness, octave intervals give a flat curve', () => {
   const s = T.solveCurve(new Float64Array(88), { bass: '4:2', mid: '4:2', treble: '2:1' });
   s.forEach(v => near(v, 0, 1e-6));

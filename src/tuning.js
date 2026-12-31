@@ -94,7 +94,8 @@
   }
 
   // Which partial to listen to: low notes by a high partial (the fundamental is too weak and slow), high by the first.
-  const defaultPartial = m => m < 36 ? 6 : m < 60 ? 4 : m < 72 ? 2 : 1;
+  // Same change-over points as TuneLab (E2/F2, E3/F3, G#4/A4), so the two show the same frequencies.
+  const defaultPartial = m => m < 41 ? 6 : m < 53 ? 4 : m < 69 ? 2 : 1;
 
   // Stretch offset, in cents, of partial k of a note; and its target frequency.
   const stretch = (m, k, B, curve) => curve[m - LOW] + ih(k, B[m - LOW]);

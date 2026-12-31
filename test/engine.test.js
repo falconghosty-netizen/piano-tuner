@@ -33,3 +33,19 @@ test('follows a string being turned, and settles on the new pitch', () => {
     let r; for (let t = 0; t < 2.6; t += 0.05) { e.push(s.pull(1200, t < 1.5 ? a : b)); r = e.read(130, model); if (t > 2.1) assert.ok(Math.abs(r.cents - b) < 0.5, `${T.noteName(m)} at ${t.toFixed(2)} s read ${r.cents}`); }
   }
 });
+for (const m of [36, 48, 57, 69, 76]) test(`${T.noteName(m)} damped suddenly leaves no false reading behind`, () => {
+  for (const stop of [1.2, 2.1]) for (const left of [0, 0.004]) { // left: another string still humming quietly
+    const e = A.setup(m), x = S.strike({ midi: m, f1: A.f1of(m, 3), B: B[m - 21], seconds: 4.5, seed: m, noiseDb: -65 }), end = Math.round((0.4 + stop) * 48000);
+    const other = T.target(m, T.defaultPartial(m), model) * 2 ** (40 / 1200), r = S.random(m);
+    for (let i = end; i < x.length; i++) x[i] = x[i] * Math.exp(-(i - end) / 1000) + 3e-4 * S.gauss(r) + left * Math.sin(2 * Math.PI * other * i / 48000);
+    A.play(e, x, 9, t => { const q = e.read(130, model); if (t > 0.9 && q.state === 'ok' && q.cents !== undefined) assert.ok(Math.abs(q.cents - 3) < 1.5, `${T.noteName(m)} stopped at ${stop}: read ${q.cents.toFixed(1)} at ${(t - 0.4).toFixed(2)} s`); });
+    assert.ok(Math.abs(e.held.cents - 3) < 0.5);
+  }
+});
+test('one string with a slow wobble stays one string, read at its middle', () => {
+  for (const m of [45, 57, 69]) for (const d of [0.6, 1.2]) { // two strings of a good unison, d cents apart
+    const e = A.setup(m); let n = 0, split = 0;
+    A.play(e, S.strike({ midi: m, f1: A.f1of(m, 2), B: B[m - 21], strings: [-d / 2, d / 2], seconds: 2.4, seed: m }), 9, t => { const q = e.read(130, model); if (t > 0.8 && q.cents !== undefined) { n++; if (q.strings.length > 1) split++; assert.ok(Math.abs(q.cents - 2) < 1.5, `${T.noteName(m)} ${d}: ${q.cents.toFixed(2)}`); } });
+    assert.ok(n > 5 && split === 0, `${T.noteName(m)} ${d}: split ${split} of ${n}`);
+  }
+});

@@ -85,6 +85,14 @@
     // Strip position in turns of phase (rises while the note is sharp), and 0..1 for how pure the signal is.
     phase() { return { turns: this.turns, purity: this.power > 0 ? (this.sr ** 2 + this.si ** 2) / this.power : 0 }; }
 
+    // Average power around the partial over a moment that ended `ago` seconds back.
+    loudness(seconds, ago = 0) {
+      const end = this.next - Math.round(ago * this.rate), n = Math.max(3, Math.round(seconds * this.rate)); let p = 0;
+      if (end - n < this.first) return 0;
+      for (let i = 1; i <= n; i++) { const j = (end - i) & (this.size - 1); p += this.re[j] ** 2 + this.im[j] ** 2; }
+      return p / n;
+    }
+
     // Spectrum of the last `seconds`, bell-shaped window. Returns power per bin, centred on f0.
     // `ago` skips that many of the latest seconds.
     spectrum(seconds, pad = 6, ago = 0) {

@@ -11,10 +11,11 @@ const join = xs => { const o = new Float32Array(xs.reduce((a, x) => a + x.length
   wav(file, join(NOTES.map(([m, c], i) => Synth.strike({ midi: m, f1: A.f1of(m, c), B: A.B[m - 21], seconds: 3, lead: i ? 0.5 : 1.5, noiseDb: -55, micLow: 100, seed: m }))));
   const launch = f => chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${f}%noloop`, '--autoplay-policy=no-user-gesture-required'] });
   let failed = 0; const check = (ok, text) => { console.log(ok ? 'ok  ' : 'FAIL', text); if (!ok) failed++; };
-  const hearing = async () => { // follow notes hands-free through the microphone
+  const start = async (p, stretch) => { await p.addInitScript(v => { if (!localStorage.getItem('piano-tuner-now')) localStorage.setItem('piano-tuner-now', JSON.stringify({ stretch: v })); }, stretch); await p.goto(url); };
+  const hearing = async stretch => { // follow notes hands-free through the microphone
     const b = await launch(file), p = await b.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 }), errors = [];
     p.on('pageerror', e => errors.push(e.message)); p.on('console', m => m.type() === 'error' && errors.push(m.text()));
-    await p.goto(url); await p.screenshot({ path: out + '/phone-start.png' });
+    await start(p, stretch); await p.screenshot({ path: out + '/phone-start.png' });
     await p.click('#b-settings'); await p.selectOption('#auto', 'all'); await p.screenshot({ path: out + '/phone-settings.png', fullPage: true }); await p.click('#settings .back');
     await p.click('#listen'); const seen = {}; const t0 = Date.now(); let shot = 0;
     while (Date.now() - t0 < 23500) {
@@ -23,8 +24,8 @@ const join = xs => { const o = new Float32Array(xs.reduce((a, x) => a + x.length
       if (!shot && r.s === 'ok' && r.t > 1.3) { shot = 1; await p.screenshot({ path: out + '/phone-tuning.png' }); }
       await p.waitForTimeout(60);
     }
-    for (const [m, c] of NOTES) { const v = (seen[m] || []).sort((a, b) => a - b), mid = v[v.length >> 1]; check(mid !== undefined && Math.abs(mid - c) < 0.3, `${T.noteName(m)} played ${c}, page said ${mid === undefined ? 'nothing' : mid.toFixed(2)} (${v.length} readings)`); }
-    check(await p.evaluate(() => tuner.state.done[47] !== undefined && tuner.state.done[69] === undefined), 'only the in-tune note is marked finished');
+    for (const [m, played] of NOTES) { const c = played + (stretch === 'on' ? 0 : T.stretch(m, T.defaultPartial(m), A.B, A.curve)), v = (seen[m] || []).sort((a, b) => a - b), mid = v[v.length >> 1]; check(mid !== undefined && Math.abs(mid - c) < 0.3, `${T.noteName(m)} ${c.toFixed(2)} from target (stretch ${stretch}), page said ${mid === undefined ? 'nothing' : mid.toFixed(2)} (${v.length} readings)`); }
+    if (stretch === 'on') check(await p.evaluate(() => tuner.state.done[47] !== undefined && tuner.state.done[69] === undefined), 'only the in-tune note is marked finished');
     check(!errors.length, 'no page errors ' + errors.join(' | ')); await b.close();
   };
   const measuring = async () => { // six notes from a stiffer piano, hands-free
@@ -55,11 +56,20 @@ const join = xs => { const o = new Float32Array(xs.reduce((a, x) => a + x.length
     await p.click('#list button:last-child'); await p.click('#list button:last-child'); await p.waitForTimeout(100); check((await p.textContent('#list')) === 'Nothing saved yet.', 'delete needs two taps and works');
     await b.close();
   };
+  const likeTheApp = async () => { // no stretch loaded: D6 and B2 are figures read off TuneLab, A4 and E3 are textbook pitch worked out by hand
+    const b = await launch(file), p = await b.newPage({ viewport: { width: 390, height: 844 } }), errors = []; p.on('pageerror', e => errors.push(e.message)); await p.goto(url);
+    const hz = () => p.textContent('#i-hz'), go = async (o, n) => { await p.click('#note'); await p.click(`#octs button:nth-child(${o + 1})`); await p.click(`#names button:text-is("${n}")`); };
+    await p.click('#b-settings'); await p.fill('#a4', '439'); await p.press('#a4', 'Enter'); await p.click('#settings .back');
+    for (const [o, n, want] of [[6, 'D6', '1171.99 Hz'], [2, 'B2', '492.76 Hz'], [4, 'A4', '439.00 Hz'], [3, 'E3', '657.76 Hz']]) { await go(o, n); const got = await hz(); check(got === want, `${n} at A4 = 439 shows ${got}, expected ${want}`); }
+    await p.screenshot({ path: out + '/phone-439.png' }); await p.click('#b-curve'); await p.screenshot({ path: out + '/phone-curve-none.png' });
+    await p.selectOption('#stretch', 'on'); await p.click('#curve .back'); await go(6, 'D6'); check((await hz()) === '1175.43 Hz', 'typical stretch still available: ' + await hz());
+    await p.reload(); check((await hz()) === '1175.43 Hz' && /439/.test(await p.textContent('#i-offset')), 'choice survives a reload'); check(!errors.length, 'no page errors ' + errors); await b.close();
+  };
   const refused = async () => { const b = await chromium.launch(); const p = await b.newPage({ viewport: { width: 390, height: 844 } }); await p.goto(url); await p.click('#listen'); await p.waitForTimeout(500); const t = await p.textContent('#mic-note'); check(/isn’t available|No microphone/.test(t), 'no microphone: ' + t); await p.click('#practice'); await p.waitForTimeout(1200); check(await p.evaluate(() => tuner.reading.state === 'ok'), 'page still works without it'); await b.close(); };
   const flatPiano = async () => { // flatness check on four notes, then over-pull; and Lock
     const f = path.join(out, 'flat.wav'), seq = [[24, -40], [28, -44], [31, -38], [36, -42]];
     wav(f, join([...seq.map(([m, c], i) => Synth.strike({ midi: m, f1: A.f1of(m, c), B: A.B[m - 21], seconds: 2.2, lead: i ? 0.4 : 3, noiseDb: -55, seed: m })), Synth.strike({ midi: 69, f1: A.f1of(69, 6), B: A.B[48], seconds: 3, lead: 2, noiseDb: -55 })]));
-    const b = await launch(f), p = await b.newPage({ viewport: { width: 390, height: 844 } }), errors = []; p.on('pageerror', e => errors.push(e.message)); await p.goto(url); await p.click('#listen'); await p.waitForTimeout(400);
+    const b = await launch(f), p = await b.newPage({ viewport: { width: 390, height: 844 } }), errors = []; p.on('pageerror', e => errors.push(e.message)); await start(p, 'on'); await p.click('#listen'); await p.waitForTimeout(400);
     await p.click('#b-settings'); await p.click('#pre-start'); await p.waitForFunction(() => tuner.job?.at === 1, null, { timeout: 8000 }); await p.waitForTimeout(150); check((await p.textContent('#read strong')) === '–', 'no leftover reading while waiting for the next note'); await p.screenshot({ path: out + '/phone-flat.png' });
     await p.waitForFunction(() => Object.keys(tuner.state.pre).length >= 4, null, { timeout: 15000 }).catch(() => {});
     const pre = await p.evaluate(() => tuner.state.pre); for (const [m, c] of seq) check(Math.abs(pre[m] - c) < 0.5, `flatness of ${T.noteName(m)}: ${pre[m]?.toFixed(2)}, true ${c}`);
@@ -68,6 +78,6 @@ const join = xs => { const o = new Float32Array(xs.reduce((a, x) => a + x.length
     await p.click('#b-settings'); await p.click('#over'); await p.click('#settings .back'); await p.evaluate(() => document.querySelector('#note').click()); await p.click('#octs button:nth-child(5)'); await p.click('#names button:nth-child(10)'); await p.click('#b-lock');
     await p.waitForFunction(() => Math.abs(tuner.state.offset - 6) < 0.2, null, { timeout: 8000 }).catch(() => {}); const o = await p.evaluate(() => tuner.state.offset); check(Math.abs(o - 6) < 0.2, `Lock on a note 6 cents sharp gives offset ${o}`); check(!errors.length, 'no page errors ' + errors); await b.close();
   };
-  await Promise.all([hearing(), measuring(), flatPiano(), screens(), refused()]);
+  await Promise.all([hearing('on'), hearing('none'), measuring(), flatPiano(), likeTheApp(), screens(), refused()]);
   server.close(); console.log(failed ? failed + ' failed' : 'all passed'); process.exit(failed ? 1 : 0);
 })();
