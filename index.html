@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Piano tuner</title>
+<meta name="claude:search" content="A piano tuner that listens through the microphone. It shows a moving strip and a pitch graph for the note being played, measures the piano to work out its stretch, follows along as notes are played, and keeps a map of finished notes. Plain grey, white and blue, like a workshop tuning device. Also called an electronic tuning device or strobe tuner.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="style.css"></head>
+<body data-screen="tune">
+<claude-header class="top">
+  <button id="open-pianos" class="flat"><svg viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>Pianos</button>
+  <h1>Piano tuner</h1>
+  <button id="open-help" class="flat">Help</button>
+</claude-header>
+
+<main id="tune">
+  <div class="info"><div><b id="i-name"></b><span id="i-partial"></span><span id="i-hz"></span></div>
+    <div class="right"><span id="i-offset"></span><span id="i-curve"></span><span id="i-auto"></span></div></div>
+  <canvas id="strip" role="img" aria-label="Moving strip: blocks drift right when sharp, left when flat, and stand still when in tune"></canvas>
+  <div class="note">
+    <button id="prev" aria-label="Previous note"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button id="note" aria-label="Choose a note">A4</button>
+    <button id="next" aria-label="Next note"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    <p id="read" aria-live="off"><strong></strong><small></small></p>
+  </div>
+  <p id="say" role="status"></p>
+  <div id="bar"><div id="pin" hidden><button id="strike">Strike</button><label>Turn the pin <input id="turn" type="range" min="-60" max="60" step="0.1" value="-14"></label><button id="end-practice">End</button></div><div id="act" hidden></div></div>
+  <div class="graph"><canvas id="graph" role="img" aria-label="Pitch graph: peaks left of the red line are flat, right of it are sharp"></canvas>
+    <div id="start"><button id="listen" class="go">Start listening</button><p id="mic-note">Uses this device’s microphone. Nothing is recorded or sent.</p><button id="practice" class="flat">No piano nearby? Try a practice string</button></div>
+  </div>
+  <canvas id="keys" role="img" aria-label="Map of finished notes"></canvas>
+  <nav>
+    <button id="b-curve"><svg viewBox="0 0 24 24"><path d="M3 17c4-5 11-1 18-12"/><path d="M3 21h18"/></svg>Curve</button>
+    <button id="b-measure"><svg viewBox="0 0 24 24"><path d="M2 9h20v7H2zM6 9v3M10 9v4M14 9v3M18 9v4"/></svg>Measure</button>
+    <button id="b-lock"><svg viewBox="0 0 24 24"><path d="M5 11h14v9H5zM8 11V8a4 4 0 018 0v3"/></svg>Lock</button>
+    <button id="b-tone"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM17 9a4 4 0 010 6"/></svg>Tone</button>
+    <button id="b-settings"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg>Settings</button>
+  </nav>
+</main>
+
+<section id="pick"><header><h2>Choose a note</h2><button class="back">Close</button></header>
+  <p class="cap">Octave</p><div id="octs" class="row"></div><p class="cap">Note</p><div id="names" class="row"></div></section>
+
+<section id="curve"><header><h2>Stretch curve</h2><button class="back">Close</button></header>
+  <p id="curve-say"></p><canvas id="plot" role="img" aria-label="Stretch curve"></canvas>
+  <div class="fields">
+    <label>Bass matched by<select id="bass"></select></label>
+    <label>Middle matched by<select id="mid"></select></label>
+    <label>Treble matched by<select id="treble"></select></label></div>
+  <p class="cap">Measured notes. Tap one to remove it.</p><div id="measured" class="row"></div></section>
+
+<section id="pianos"><header><h2>Pianos</h2><button class="back">Close</button></header>
+  <div class="fields"><label>Name of this piano<input id="name" maxlength="60" autocomplete="off" placeholder="Living room upright"></label></div>
+  <div class="row"><button id="save" class="go">Save this piano</button><button id="fresh">Start a new piano</button></div>
+  <p id="save-say" role="status"></p><p class="cap">Saved</p><ul id="list"></ul></section>
+
+<section id="settings"><header><h2>Settings</h2><button class="back">Close</button></header>
+  <div class="fields">
+    <label>A4 pitch in Hz<input id="a4" type="number" min="400" max="470" step="0.1" inputmode="decimal"></label>
+    <label>Switch notes by itself<select id="auto"><option value="off">Off</option><option value="up">Going up</option><option value="down">Going down</option><option value="both">Up or down, nearby</option><option value="all">Any note</option></select></label>
+    <label>Graph width<select id="zoom"><option value="50">50 cents each side</option><option value="130">130 cents each side</option><option value="260">260 cents each side</option><option value="dual">130 cents, middle enlarged</option></select></label>
+    <label>Strip shows<select id="multi"><option value="1">One partial</option><option value="4">Up to four partials</option></select></label>
+    <div class="field"><span id="part-label"></span><div class="row"><button id="part-less" aria-label="Lower partial">−</button><button id="part-more" aria-label="Higher partial">+</button></div></div>
+    <div class="field"><span id="offset-label"></span><div class="row"><button id="offset-zero">Reset offset to 0</button></div></div>
+  </div>
+  <h3>Very flat piano</h3>
+  <p>If the whole piano has dropped, notes sink again as you pull up the ones after them. Check how flat it is first, and each target is set slightly sharp to allow for that. Then tune straight from A0 up to C8, finishing all the strings of each note as you go.</p>
+  <div class="fields">
+    <label>Never aim sharper than (cents)<input id="limit" type="number" min="0" max="40" step="1" inputmode="numeric"></label>
+    <label>Highest copper-wound string<select id="wound"></select></label></div>
+  <div class="row"><button id="pre-start" class="go">Check how flat it is</button><button id="over"></button></div><p id="over-say"></p>
+  <h3>Finished notes</h3><div class="row"><button id="clear">Clear the map</button></div></section>
+
+<section id="help"><header><h2>How to tune</h2><button class="back">Close</button></header>
+  <ol>
+    <li><b>Measure the piano.</b> Tap Measure and play the notes it asks for, one string at a time with the others muted. It needs four or more; six is better.</li>
+    <li><b>Pick where to start.</b> Any order works. Starting at A0 and going up is common. In Settings, “Going up” moves to the next note when you play it.</li>
+    <li><b>Mute all but one string,</b> play the note, and bring the peak in the graph to the red line. Left of it is flat, right is sharp.</li>
+    <li><b>Finish on the strip.</b> Blocks drift left when flat and right when sharp. Slow them until they stand still.</li>
+    <li><b>Then the other strings.</b> Unmute one more and tune it to the first. When strings differ, each shows as its own peak.</li>
+  </ol>
+  <h3>Before you turn a pin</h3>
+  <ul><li>Check the lever is on the pin of the string you are hearing. Turning the wrong one is how strings break.</li>
+    <li>Move in very small amounts. Go a hair sharp, then ease back so the pin settles.</li>
+    <li>If the piano is more than about 100 cents flat, or strings are rusty, ask a technician first.</li></ul>
+  <h3>What the words mean</h3>
+  <dl><dt>Cent</dt><dd>A hundredth of the step between two neighbouring keys.</dd>
+    <dt>Partial</dt><dd>One of the higher tones inside a note. Low notes are tuned by a partial because their lowest tone is too weak to hear well.</dd>
+    <dt>Stretch</dt><dd>Stiff strings make partials run sharp, so a piano sounds right with the bass a little low and the treble a little high.</dd>
+    <dt>Not sure</dt><dd>The sound was too weak or unclear to trust. Play again, nearer the microphone.</dd></dl></section>
+<script src="src/tuning.js"></script><script src="src/dsp.js"></script><script src="src/synth.js"></script><script src="src/engine.js"></script><script src="src/app.js"></script>
+</body></html>
