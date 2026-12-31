@@ -10,6 +10,7 @@
       this.fs = fs; this.ring = new D.Ring(fs * 6);
       this.onset = -1; this.block = Math.round(fs * 0.01); this.acc = 0; this.count = 0;
       this.fast = 0; this.slow = 1e-9; this.level = 0; this.strikes = 0; this.quietest = 1e-9;
+      this.hit = -1; this.hits = 0; this.x1 = 0; this.x2 = 0; this.edge = 0; this.edgeSlow = 1e-9; this.edgeQuiet = 1e-9;
       this.bands = []; this.recent = []; this.stopped = false; this.hush = 0; this.held = null; this.good = null; this.loudest = 0;
     }
     // midi: selected note. partials: [{k, hz}], the first is the one read out. detune(cents): coarse pitch helper.
@@ -34,27 +35,37 @@
       this.ring.push(x);
       for (let i = 0; i < x.length; i++) {
         this.acc += x[i] * x[i];
+        const d = x[i] - 2 * this.x1 + this.x2; this.x2 = this.x1; this.x1 = x[i]; this.edge += d * d; // brings out the highs
         if (++this.count === this.block) {
-          const e = this.acc / this.block; this.acc = 0; this.count = 0;
+          const e = this.acc / this.block, h = this.edge / this.block; this.acc = 0; this.edge = 0; this.count = 0;
           this.level = Math.max(e, this.level * 0.93);
-          if (this.ring.total < 0.25 * this.fs) { this.slow = Math.max(this.slow, e); this.quietest = this.slow; continue; } // learn the room first
+          if (this.ring.total < 0.25 * this.fs) { this.slow = Math.max(this.slow, e); this.quietest = this.slow; this.edgeSlow = this.edgeQuiet = Math.max(this.edgeSlow, h); continue; } // learn the room first
           this.fast = e;
           const at = this.ring.total - x.length + i + 1;
           // A strike: sudden rise over the recent level, and clearly above the quietest the room gets.
           if (e > this.slow * 5 && e > this.quietest * 12 && e > 1e-7 && at - this.onset > 0.12 * this.fs) {
-            this.onset = at - this.block; this.strikes++; this.held = null; this.coarse = null; this.loudest = 0; this.good = null; this.stopped = false; this.hush = 0; this.recent = []; this.slow = e;
+            this.struck(at - this.block); this.slow = e;
+            if (at - this.hit > 0.12 * this.fs) this.hits++;
+            this.hit = this.onset;
+          } else if (h > this.edgeSlow * 5 && h > this.edgeQuiet * 12 && h > 1e-9 && at - this.hit > 0.12 * this.fs) {
+            // A soft high note under a louder low one shows only in the highs. It may be just a click, so the reading
+            // carries on, and it becomes a strike only if follow() finds a note in it.
+            this.hit = at - this.block; this.hits++;
           }
+          this.edgeSlow += (h > this.edgeSlow ? 0.25 : 0.06) * (h - this.edgeSlow);
+          this.edgeQuiet = Math.max(1e-11, h < this.edgeQuiet ? h : this.edgeQuiet * 1.002);
           this.slow += (e > this.slow ? 0.25 : 0.06) * (e - this.slow);
           this.recent.push(e); if (this.recent.length > 30) this.recent.shift();
           if (at - this.onset > 0.35 * this.fs && this.recent.length === 30) {
             let now = 0, then = 0; for (let j = 0; j < 5; j++) { then += this.recent[j]; now += this.recent[25 + j]; }
-            if (now < then / 20) { this.hush = at; this.recent = []; }
+            if (now < then / 20) { this.hush = this.quiet = at; this.recent = []; }
           }
           this.quietest = Math.max(1e-10, e < this.quietest ? e : this.quietest * 1.002);
         }
       }
       for (const b of this.bands) b.run();
     }
+    struck(at) { this.onset = at; this.strikes++; this.held = null; this.coarse = null; this.loudest = 0; this.good = null; this.stopped = false; this.hush = 0; this.recent = []; }
     since() { return this.onset < 0 ? Infinity : (this.ring.total - this.onset) / this.fs; }
 
     // Windowed spectrum of raw audio between two sample numbers. Returns magnitude per bin.
@@ -111,24 +122,87 @@
     }
     static weigh(lines) { let t = 0; for (const l of lines) { l.s = Math.sqrt(l.a) * (l.f < 90 ? 0.4 : 1); t += l.s; } return t; }
 
-    // Which of the 88 notes was struck, and roughly how far off it is.
-    detectNote({ B, curve, a4 = 440, offset = 0 }) {
-      const t = this.since();
-      if (t < 0.16 || t > 4) return null;
-      const from = this.onset + Math.round(0.03 * this.fs), to = Math.min(this.ring.total, from + Math.round(0.6 * this.fs));
-      const s = this.slice(from, to, 32768), lines = Engine.lines(s, 26, 9000, 12);
-      if (!lines.length) return null;
-      const total = Engine.weigh(lines), all = [];
+    // Every key scored against a set of lines, best first.
+    static rank(lines, res, { B, curve, a4 = 440, offset = 0 }) {
+      // Up high the thump of the key is as loud as the string, and it all lies below 200 Hz where those notes have nothing.
+      const total = Engine.weigh(lines), high = lines.filter(l => l.f > 200), rest = high.reduce((a, l) => a + l.s, 0), all = [];
       for (let m = T.LOW; m <= T.HIGH; m++) {
-        let best = { score: 0 };
-        for (let c = -48; c <= 48; c += 12) {
-          const score = Engine.fit(lines, total, m, c + offset, B, a4, curve, s.res);
+        let best = { midi: m, cents: 0, score: 0 };
+        const top = m >= 84, lo = m === T.LOW ? -96 : -48, hi = m === T.HIGH ? 96 : 48; // nothing lies beyond the end keys
+        if (!top || high.length) for (let c = lo; c <= hi; c += 12) {
+          const score = Engine.fit(top ? high : lines, top ? rest : total, m, c + offset, B, a4, curve, res);
           if (score > best.score) best = { midi: m, cents: c, score };
+        }
+        best.f1 = T.freqET(m, a4) * Math.pow(2, (curve[m - T.LOW] + best.cents + offset) / 1200);
+        if (m >= 74) { // high notes are nearly all fundamental: if the octave above is the stronger line, it is that note
+          const at = f => lines.reduce((v, l) => Math.abs(T.cents(l.f, f)) < 40 ? Math.max(v, l.a) : v, 0);
+          if (at(2 * best.f1) > 3 * at(best.f1)) best.score *= 0.6;
         }
         all.push(best);
       }
-      all.sort((x, y) => y.score - x.score);
-      return { ...all[0], margin: all[0].score / (all[1].score + 1e-9) };
+      return all.sort((x, y) => y.score - x.score);
+    }
+
+    // Which of the 88 notes was struck, and roughly how far off it is.
+    detectNote(model, start = this.onset) {
+      const t = start < 0 ? Infinity : (this.ring.total - start) / this.fs;
+      if (t < 0.16 || t > 4) return null;
+      const from = start + Math.round(0.03 * this.fs), to = Math.min(this.ring.total, from + Math.round(0.6 * this.fs));
+      const s = this.slice(from, to, 32768), full = [];
+      // The wires of one note never match exactly, so one partial can show as several lines. Count those once.
+      for (const l of Engine.lines(s, 26, 9000, 12)) if (!full.some(q => Math.abs(T.cents(l.f, q.f)) < 35)) full.push(l);
+      // Leave out what was already sounding before this strike, such as another note still ringing.
+      const early = Math.max(0, start - Math.round(0.3 * this.fs)), until = start - Math.round(0.02 * this.fs);
+      const was = until - early > 0.1 * this.fs ? this.slice(early, until, 32768) : null;
+      const before = f => { let v = 0; if (was) for (let i = Math.floor((f - 5) / was.df); i <= (f + 5) / was.df; i++) v = Math.max(v, was.mag[i] || 0); return v; };
+      const lines = full.filter(l => l.a > 2 * before(l.f));
+      if (!lines.length) return null;
+      const all = Engine.rank(lines, s.res, model), won = all[0], now = all.find(q => q.midi === this.midi);
+      if (now && now.midi !== won.midi) {
+        // The same key played again can look like one of its own partials, because only some of them grew. If the winner
+        // could be such a partial and the present note is sounding too, it is the present note.
+        const k = Math.round(won.f1 / now.f1), own = k > 1 && Math.abs(T.cents(won.f1, now.f1 * k * Math.sqrt((1 + model.B[now.midi - T.LOW] * k * k) / (1 + model.B[now.midi - T.LOW])))) < 60;
+        if (Math.abs(won.midi - now.midi) > 2 && now.score > 0.6 * won.score) return null;
+        if (own) { const r = Engine.rank(full, s.res, model), of = m => r.find(q => q.midi === m).score; if (of(now.midi) > 0.5 * of(won.midi)) return null; }
+      }
+      const lead = lines.find(l => l.f > 200);
+      return { ...won, margin: won.score / (all[1].score + 1e-9), lead: lead ? lead.f : 0 };
+    }
+
+    // Which note to move to, once per strike: two looks in a row must agree on the key and on the pitch, and what they
+    // heard must behave like a string. Returns null until sure.
+    follow(model) {
+      if (this.hits !== this.followed) { this.followed = this.hits; this.looks = 0; this.look = null; }
+      if (this.hit < 0 || this.looks > 4 || (this.ring.total - this.hit) / this.fs < [0.2, 0.33, 0.5, 0.75, 1.05][this.looks]) return null;
+      const a = this.look, b = this.look = this.detectNote(model, this.hit); this.looks++;
+      if (!a || !b || a.midi !== b.midi || Math.abs(a.cents - b.cents) > 12 || b.score < (b.midi < 84 ? 0.2 : 0.1) || b.margin < 1.08) return null;
+      if (b.midi >= 84 && !(Math.abs(T.cents(b.lead, b.f1)) < 45)) return null; // up high the fundamental outshines everything else
+      if (b.lead && !this.rings(b.lead)) return null;
+      this.looks = 9;
+      if (this.hit !== this.onset && b.midi !== this.midi) this.struck(this.hit);
+      return b;
+    }
+    ignore() { this.followed = this.hits; this.looks = 9; } // whatever is sounding now, don't move for it
+    // Does the tone at f go on like a string? A knock is gone within a tenth of a second, and a voice slides.
+    rings(f) {
+      const at = t => this.hit + Math.round(t * this.fs);
+      const peak = (from, to) => {
+        const s = this.slice(at(from), at(to), 16384), wide = Math.max(f * 0.035, 14);
+        let i = Math.ceil((f - wide) / s.df); for (let j = i; j <= (f + wide) / s.df; j++) if (s.mag[j] > s.mag[i]) i = j;
+        return i * s.df;
+      };
+      return this.energy(f, at(0.18), at(0.32)) > this.energy(f, at(0.04), at(0.16)) / 40 && Math.abs(peak(0.18, 0.32) - peak(0.04, 0.16)) < Math.max(4, f * 0.012);
+    }
+    // Average power within about 50 Hz of f. Adding it up over the whole stretch keeps beating wires from hiding a note.
+    energy(f, from, to) {
+      const n = Math.round(0.02 * this.fs), w = 2 * Math.PI * f / this.fs, { data, size } = this.ring, p = this.ring.end(from);
+      let sum = 0, parts = 0;
+      for (let a = 0; a + n <= to - from; a += n, parts++) {
+        let re = 0, im = 0;
+        for (let i = 0; i < n; i++) { const q = p + a + i, v = data[q < size * 2 ? q : q - size] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / n)); re += v * Math.cos(w * i); im += v * Math.sin(w * i); }
+        sum += re * re + im * im;
+      }
+      return sum / parts;
     }
 
     // Rough pitch of the selected note, +/-250 cents, from all its partials together. Stops a neighbouring partial of a
@@ -212,6 +286,10 @@
       if (this.hush && !this.stopped) {
         const ago = (this.ring.total - this.hush) / this.fs;
         if (ago > 0.08 + band.delay) { this.stopped = band.loudness(0.06) < band.loudness(0.1, ago + 0.25) / 4; this.hush = 0; }
+      } else if (this.stopped && this.good !== null) {
+        // Some notes only drop fast and then ring on. If what is left still has the note's own pitch, it is the note.
+        const long = (this.ring.total - this.quiet) / this.fs - band.delay, s = long > 0.25 && band.spectrum(Math.min(long, 0.6)), p = s && D.peaks(s, 250)[0];
+        if (p && p.snr > 20 && Math.abs(p.cents - this.good) < 3) this.stopped = false;
       }
       return this.stopped;
     }

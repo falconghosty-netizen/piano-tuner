@@ -3,13 +3,13 @@
   const T = Tuning, $ = id => document.getElementById(id), KEY = 'piano-tuner-now';
   const SEQUENCE = [24, 36, 48, 60, 72, 84], PRE = [];
   for (let m = 24; m <= 108; m++) if ([0, 4, 7].includes(m % 12)) PRE.push(m);
-  const fresh = () => ({ name: '', midi: 69, a4: 440, offset: 0, auto: 'off', zoom: '130', multi: 1, partials: {}, stiff: {}, bass: '8:4', mid: '4:2', treble: '4:1', done: {}, pre: {}, over: false, limit: 25, wound: 47, stretch: 'none' });
+  const fresh = () => ({ name: '', midi: 69, a4: 440, offset: 0, auto: 'all', autoSet: true, zoom: '130', multi: 1, partials: {}, stiff: {}, bass: '8:4', mid: '4:2', treble: '4:1', done: {}, pre: {}, over: false, limit: 25, wound: 47, stretch: 'none' });
   let S = fresh();
-  const known = o => { const f = fresh(); if (o && typeof o === 'object') for (const k in f) if (o[k] !== undefined && typeof o[k] === typeof f[k]) f[k] = o[k]; f.midi = Math.max(21, Math.min(108, f.midi | 0)); if (o && o.stretch === undefined && Object.keys(f.stiff).length) f.stretch = 'on'; return f; };
+  const known = o => { const f = fresh(); if (o && typeof o === 'object') for (const k in f) if (o[k] !== undefined && typeof o[k] === typeof f[k]) f[k] = o[k]; f.midi = Math.max(21, Math.min(108, f.midi | 0)); if (o && !o.autoSet) f.auto = 'all'; if (o && o.stretch === undefined && Object.keys(f.stiff).length) f.stretch = 'on'; return f; };
   const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
 
   // ---- targets ----
-  let B, curve, over, engine = null, reading = { state: 'off', peaks: [] };
+  let B, curve, likely, over, engine = null, reading = { state: 'off', peaks: [] };
   const mainPartial = m => S.partials[m] || T.defaultPartial(m);
   const model = () => ({ B, curve, a4: S.a4, offset: S.offset + pull() });
   const pull = (m = S.midi) => S.over && job?.kind !== 'pre' ? over[m - 21] : 0;
@@ -26,18 +26,20 @@
     for (const m in S.stiff) mean[m] = Math.exp(S.stiff[m].reduce((a, b) => a + Math.log(b), 0) / S.stiff[m].length);
     B = T.modelB(mean);
     // With no stretch, every note's own tuning partial sits exactly on textbook pitch, as in TuneLab with no tuning loaded.
-    curve = S.stretch === 'on' ? T.solveCurve(B, S) : Float64Array.from({ length: 88 }, (_, i) => -T.ih(mainPartial(21 + i), B[i]));
+    likely = T.solveCurve(B, S); // where a real piano's notes lie, whatever the targets: used to tell which key was played
+    curve = S.stretch === 'on' ? likely : Float64Array.from({ length: 88 }, (_, i) => -T.ih(mainPartial(21 + i), B[i]));
     over = T.overpull(S.pre, { limit: S.limit, bassLimit: Math.min(10, S.limit), wound: S.wound });
     retune(); info(); keep();
   }
   function choose(m, byHand = true) {
     S.midi = Math.max(21, Math.min(108, m)); steady = 0; shown = null;
+    if (byHand) engine?.ignore();
     if (byHand && job?.kind === 'measure') { job.midi = S.midi; job.strikes = engine ? engine.strikes : 0; job.note = ''; }
     retune(); info(); drawKeys(); keep();
   }
 
   // ---- sound in ----
-  let ctx = null, stream = null, practice = null, last = 0;
+  let ctx = null, stream = null, practice = null;
   const TAP = `registerProcessor('tap',class extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(1024);this.n=0}
     process(i){const c=i[0][0];if(c)for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];if(this.n===1024){this.port.postMessage(this.b.slice());this.n=0}}return true}})`;
   const hear = x => { if (engine && !tone) engine.push(x); };
@@ -96,7 +98,7 @@
   }
 
   // ---- jobs: measuring stiffness, checking flatness, locking ----
-  let job = null, steady = 0, shown = null, autoAt = 0, autoFirst = null, lockAt = 0;
+  let job = null, steady = 0, shown = null, lockAt = 0, okAt = -9999;
   function startMeasure() {
     if (job) { job = null; act(); flags(); return; }
     if (!engine) return say('Tap Start listening first.');
@@ -146,13 +148,11 @@
     lockAt = now; if (Math.abs(r.cents) < 0.03) return;
     S.offset = Math.round((S.offset + r.cents) * 100) / 100; retune(); info(); keep();
   }
-  function autoStep(t) { // two looks at the same strike must agree before the note changes
-    if (S.auto === 'off' || job) return;
-    if (engine.strikes !== autoAt) { if (t < 0.3) return; autoAt = engine.strikes; autoFirst = engine.detectNote(model()); return; }
-    if (!autoFirst || t < 0.5 || t > 1.5) return;
-    const d = engine.detectNote(model()), a = autoFirst, step = d ? d.midi - S.midi : 0; autoFirst = null;
-    if (!d || d.midi !== a.midi || d.score < 0.12 || d.margin < 1.2 || !step) return;
-    if (S.auto === 'all' || (Math.abs(step) <= 3 && (S.auto === 'both' || (S.auto === 'up') === step > 0))) choose(d.midi);
+  function autoStep() { // move to the note being played
+    if (S.auto === 'off' || job || practice) return engine.ignore();
+    const d = engine.follow({ ...model(), curve: likely }), step = d ? d.midi - S.midi : 0;
+    if (!step) return;
+    if (S.auto === 'all' || (Math.abs(step) <= 3 && (S.auto === 'both' || (S.auto === 'up') === step > 0))) choose(d.midi, false);
   }
 
   // ---- words ----
@@ -174,6 +174,7 @@
   }
   function flags() {
     $('b-measure').classList.toggle('on', job?.kind === 'measure'); $('b-lock').classList.toggle('on', job?.kind === 'lock'); $('b-tone').classList.toggle('on', !!tone);
+    $('b-auto').classList.toggle('on', S.auto !== 'off'); for (const id of ['b-auto', 'b-measure', 'b-lock', 'b-tone']) $(id).setAttribute('aria-pressed', $(id).classList.contains('on'));
   }
   function act() { // buttons that belong to the running job
     const a = $('act'); a.replaceChildren(); a.hidden = !job || job.kind === 'lock';
@@ -182,14 +183,15 @@
     if (job.kind === 'measure') b('Stop measuring', startMeasure);
     else { b('Skip this note', () => { job.note = ''; preNext(); }); b('Stop here', preEnd); }
   }
+  const lately = r => r.state !== 'quiet' && r.since > 0.6 && performance.now() - okAt < 600; // a gap this short is still the same sound
   function report(r) {
     const box = $('read'), big = box.firstElementChild, small = box.lastElementChild, name = T.noteName(S.midi);
     if ((job?.kind === 'measure' || job?.kind === 'pre') && engine?.strikes === job.strikes) r = { state: 'listening' }; // the last note may still be ringing
-    const several = r.strings?.length > 1, live = r.state === 'ok' && r.cents !== undefined;
-    const c = live ? r.cents : r.held?.cents, tight = near(S.midi);
+    const several = r.strings?.length > 1, live = (r.state === 'ok' && r.cents !== undefined) || (r.held && lately(r));
+    const c = r.cents ?? r.held?.cents, tight = near(S.midi);
     let b = '–', s = '', good = false, old = false;
     if (several) { b = r.strings.length + ' strings'; s = r.strings.map(v => signed(v)).join('  '); }
-    else if (c !== undefined) { good = live && Math.abs(c) <= tight; old = !live; b = good ? 'In tune' : words(c).replace(' cents', '¢'); s = (good ? words(c) + ', ' : old ? 'last heard, ' : '') + '± ' + (live ? r.sigma : r.held.sigma).toFixed(1); }
+    else if (c !== undefined) { good = live && Math.abs(c) <= tight; old = !live; b = good ? 'In tune' : words(c).replace(' cents', '¢'); s = (good ? words(c) + ', ' : old ? 'last heard, ' : '') + '± ' + (r.sigma ?? r.held.sigma).toFixed(1); }
     else if (r.state === 'unsure') b = 'Not sure';
     big.textContent = b; small.textContent = s; box.className = good ? 'good' : old ? 'old' : '';
     if (flashed && performance.now() < flashed.until) return say(flashed.text);
@@ -233,7 +235,7 @@
       g.globalAlpha = 1;
     });
   }
-  let scale = 1e-4;
+  let picture = null; // the graph as it last stood while the note could be read
   function drawGraph() {
     const p = pen('graph'); if (!p) return;
     const { g, w, h } = p, dual = S.zoom === 'dual', R = dual ? 130 : +S.zoom, base = h - 20, right = w - 14;
@@ -253,15 +255,20 @@
         const u = x / right - 0.5; if (!dual) return u * 2 * R;
         const a = Math.abs(u); return Math.sign(u) * (a <= 0.125 ? a / 0.125 * 10 : 10 + (a - 0.125) / 0.375 * (R - 10));
       };
-      const ys = []; let top = 0, prev = Dsp.binAt(s, inv(0));
+      let ys = [], top = 0, prev = Dsp.binAt(s, inv(0));
       for (let x = 0; x <= right; x += 1.5) {
         const b = Dsp.binAt(s, inv(x)); let v = 0;
         if (b - prev > 1) for (let i = Math.ceil(prev); i <= b; i++) v = Math.max(v, s.P[i] || 0);
         else { const i = Math.floor(b), t = b - i; v = (s.P[i] || 0) * (1 - t) + (s.P[i + 1] || 0) * t; }
         prev = b; v = Math.sqrt(v); ys.push(v); if (v > top) top = v;
       }
-      scale = Math.max(top, scale * 0.97, 3e-5);
-      g.strokeStyle = colours.trace; g.lineWidth = 2; g.lineJoin = 'round'; g.beginPath();
+      // The tallest peak always fills the graph, however soft the note has become, so it stays put while the note rings.
+      // Once the note has gone, its last picture stays in grey, like the last number, until something else is played.
+      const key = [S.midi, reading.strikes, S.zoom, S.offset, w].join(), ringing = reading.state === 'ok', brief = !ringing && lately(reading);
+      const old = !ringing && picture?.key === key;
+      if (ringing) picture = { key, ys, top }; else if (old) ({ ys, top } = picture);
+      const scale = Math.max(top, 3e-5);
+      g.strokeStyle = old && !brief ? colours.line : colours.trace; g.lineWidth = 2; g.lineJoin = 'round'; g.beginPath();
       ys.forEach((v, i) => g.lineTo(i * 1.5, base - v / scale * (base - 22)));
       g.stroke();
       const marksAt = reading.strings?.length > 1 ? reading.strings : [];
@@ -306,9 +313,9 @@
     if (now - readAt > 70) {
       readAt = now;
       if (engine && !tone) {
-        const r = reading = engine.read(130, model());
+        const r = reading = engine.read(130, model()); if (r.state === 'ok') okAt = now;
         if (job?.kind === 'measure') measureStep(); else if (job?.kind === 'pre') preStep(r); else if (job?.kind === 'lock') lockStep(r);
-        else autoStep(r.since);
+        autoStep();
         const one = r.state === 'ok' && r.cents !== undefined && r.strings?.length === 1 && !r.farOff && !job && !practice; // mark finished notes
         if (one && Math.abs(r.cents) <= near(S.midi) && r.sigma < 1) { if (!steady) steady = now; else if (now - steady > 900 && S.done[S.midi] === undefined) { S.done[S.midi] = Math.round(r.cents * 100) / 100; drawKeys(); keep(); } }
         else { steady = 0; if (one && r.sigma < 1 && r.since > 0.9 && Math.abs(r.cents) > 3 && S.done[S.midi] !== undefined) { delete S.done[S.midi]; drawKeys(); keep(); } }
@@ -355,7 +362,8 @@
   for (let m = 36; m <= 56; m++) $('wound').append(new Option(T.noteName(m), m));
   const number = (id, lo, hi) => { $(id).onchange = e => { const v = parseFloat(e.target.value); if (v >= lo && v <= hi) { S[id] = v; rebuild(); } settingsScreen(); }; };
   number('a4', 400, 470); number('limit', 0, 40); number('wound', 36, 56);
-  $('auto').onchange = e => { S.auto = e.target.value; info(); keep(); };
+  const setAuto = v => { S.auto = v; info(); flags(); keep(); };
+  $('auto').onchange = e => setAuto(e.target.value); $('b-auto').onclick = () => setAuto(S.auto === 'off' ? 'all' : 'off');
   $('zoom').onchange = e => { S.zoom = e.target.value; keep(); };
   $('multi').onchange = e => { S.multi = +e.target.value; retune(); keep(); };
   const part = d => { const k = Math.max(1, Math.min(12, mainPartial(S.midi) + d)); if (hz(S.midi, k) < 9000) S.partials[S.midi] = k; rebuild(); settingsScreen(); };
@@ -394,7 +402,7 @@
     const items = Object.entries(saved).sort((a, b) => String(a[1].name).localeCompare(String(b[1].name))).map(([id, d]) => {
       const li = document.createElement('li'), a = document.createElement('button'), x = document.createElement('button'), sub = document.createElement('small');
       a.className = 'load'; a.textContent = d.name; sub.textContent = `${Object.keys(d.stiff || {}).length} notes measured, ${Object.keys(d.done || {}).length} of 88 done, saved ${d.saved}`; a.append(sub);
-      a.onclick = () => { S = known(d); S.name = String(d.name); rebuild(); show('tune'); flash(`Loaded ${S.name}.`); };
+      a.onclick = () => { S = known(d); S.name = String(d.name); rebuild(); flags(); show('tune'); flash(`Loaded ${S.name}.`); };
       x.textContent = 'Delete'; twice(x, 'Tap again', async () => { try { if (shelf) await shelf.doc(id).delete(); } catch {} const all = local(); delete all[id]; try { localStorage.setItem(LOCAL, JSON.stringify(all)); } catch {} delete saved[id]; pianosScreen(); });
       li.append(a, x); return li;
     });
@@ -424,6 +432,6 @@
   try { S = known(JSON.parse(localStorage.getItem(KEY))); } catch {}
   const hot = window.claude?.hot; hot?.snapshot?.(() => S); if (hot?.data?.midi) S = known(hot.data);
   try { if (sessionStorage.getItem('asked')) { sessionStorage.removeItem('asked'); $('mic-note').textContent = 'If you allowed the microphone, tap Start listening.'; } } catch {}
-  colour(); rebuild(); drawKeys(); requestAnimationFrame(frame);
+  colour(); rebuild(); flags(); drawKeys(); requestAnimationFrame(frame);
   window.tuner = { get state() { return S; }, get reading() { return reading; }, get job() { return job; }, get engine() { return engine; } };
 }

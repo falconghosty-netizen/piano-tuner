@@ -49,3 +49,12 @@ test('one string with a slow wobble stays one string, read at its middle', () =>
     assert.ok(n > 5 && split === 0, `${T.noteName(m)} ${d}: split ${split} of ${n}`);
   }
 });
+test('a note that drops fast at first and then rings on is read to the end', () => {
+  for (const m of [57, 69, 75, 78]) for (const [when, left] of [[0.35, 0.16], [0.6, 0.09]]) { // many real notes do this
+    const e = A.setup(m), x = S.strike({ midi: m, f1: A.f1of(m, 4), B: B[m - 21], seconds: 4, seed: m, noiseDb: -70 });
+    for (let i = 0; i < x.length; i++) { const t = i / 48000 - 0.4 - when; if (t > 0) x[i] *= left + (1 - left) * Math.exp(-t / 0.05); }
+    let dark = 0, longest = 0; // time with no reading, once there has been one
+    A.play(e, x, 9, t => { const q = e.read(130, model); if (t < 0.9 || t > 3) return; if (q.state === 'ok') { dark = 0; assert.ok(Math.abs(q.cents - 4) < 1); } else longest = Math.max(longest, dark += 4096 / 48000); });
+    assert.ok(longest < 0.6, `${T.noteName(m)} went dark for ${longest.toFixed(1)} s after dropping to ${left} at ${when}`);
+  }
+});

@@ -28,6 +28,7 @@
   </div>
   <canvas id="keys" role="img" aria-label="Map of finished notes"></canvas>
   <nav>
+    <button id="b-auto"><svg viewBox="0 0 24 24"><path d="M4 20l6-16 6 16M6.5 14h7"/><path d="M17 9h5M19.5 6.5L22 9l-2.5 2.5"/></svg>Auto</button>
     <button id="b-curve"><svg viewBox="0 0 24 24"><path d="M3 17c4-5 11-1 18-12"/><path d="M3 21h18"/></svg>Curve</button>
     <button id="b-measure"><svg viewBox="0 0 24 24"><path d="M2 9h20v7H2zM6 9v3M10 9v4M14 9v3M18 9v4"/></svg>Measure</button>
     <button id="b-lock"><svg viewBox="0 0 24 24"><path d="M5 11h14v9H5zM8 11V8a4 4 0 018 0v3"/></svg>Lock</button>
@@ -73,7 +74,7 @@
 <section id="help"><header><h2>How to tune</h2><button class="back">Close</button></header>
   <ol>
     <li><b>Measure the piano.</b> Tap Measure and play the notes it asks for, one string at a time with the others muted. It needs four or more; six is better. Until you do, targets are plain textbook pitch.</li>
-    <li><b>Pick where to start.</b> Any order works. Starting at A0 and going up is common. In Settings, “Going up” moves to the next note when you play it.</li>
+    <li><b>Pick where to start.</b> Any order works. Starting at A0 and going up is common. With Auto on, the tuner moves to whichever note you play. If a string is more than half a step out it will pick the wrong one, so tap Auto to turn it off and choose the note yourself.</li>
     <li><b>Mute all but one string,</b> play the note, and bring the peak in the graph to the red line. Left of it is flat, right is sharp.</li>
     <li><b>Finish on the strip.</b> Blocks drift left when flat and right when sharp. Slow them until they stand still.</li>
     <li><b>Then the other strings.</b> Unmute one more and tune it to the first. When strings differ, each shows as its own peak.</li>

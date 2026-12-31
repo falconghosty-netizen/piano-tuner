@@ -16,7 +16,7 @@ const join = xs => { const o = new Float32Array(xs.reduce((a, x) => a + x.length
     const b = await launch(file), p = await b.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 }), errors = [];
     p.on('pageerror', e => errors.push(e.message)); p.on('console', m => m.type() === 'error' && errors.push(m.text()));
     await start(p, stretch); await p.screenshot({ path: out + '/phone-start.png' });
-    await p.click('#b-settings'); await p.selectOption('#auto', 'all'); await p.screenshot({ path: out + '/phone-settings.png', fullPage: true }); await p.click('#settings .back');
+    await p.click('#b-settings'); await p.screenshot({ path: out + '/phone-settings.png', fullPage: true }); await p.click('#settings .back');
     await p.click('#listen'); const seen = {}; const t0 = Date.now(); let shot = 0;
     while (Date.now() - t0 < 23500) {
       const r = await p.evaluate(() => ({ m: tuner.state.midi, s: tuner.reading.state, c: tuner.reading.cents, t: tuner.reading.since }));
@@ -65,6 +65,30 @@ const join = xs => { const o = new Float32Array(xs.reduce((a, x) => a + x.length
     await p.selectOption('#stretch', 'on'); await p.click('#curve .back'); await go(6, 'D6'); check((await hz()) === '1175.43 Hz', 'typical stretch still available: ' + await hz());
     await p.reload(); check((await hz()) === '1175.43 Hz' && /439/.test(await p.textContent('#i-offset')), 'choice survives a reload'); check(!errors.length, 'no page errors ' + errors); await b.close();
   };
+  const fading = async () => { // nothing touched: from A4, play B7, C6, C3 and A4 and watch the note, and how high the graph stands
+    const seq = [[107, 6], [84, -9], [48, 4], [69, 12]], f = path.join(out, 'fading.wav');
+    wav(f, join(seq.map(([m, c], i) => Synth.strike({ midi: m, f1: A.f1of(m, c), B: A.B[m - 21], seconds: 3.6, lead: i ? 0.4 : 2, noiseDb: -60, seed: m }))));
+    const b = await launch(f), p = await b.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 }), errors = []; p.on('pageerror', e => errors.push(e.message)); await p.goto(url);
+    check((await p.textContent('#i-auto')) === 'Auto any' && (await p.getAttribute('#b-auto', 'aria-pressed')) === 'true', 'Auto is on from the start');
+    await p.click('#listen');
+    const rows = await p.evaluate(() => new Promise(done => { // height of the drawn line, 0 to 1, about 12 times a second
+      const c = document.getElementById('graph'), g = c.getContext('2d'), out = [], t0 = performance.now();
+      const id = setInterval(() => {
+        const r = tuner.reading, w = Math.round(c.width * 0.94), d = g.getImageData(0, 0, w, c.height).data; let y = c.height;
+        for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200 && d[i] === d[i + 1] && d[i] === d[i + 2] && d[i] < 150 && Math.floor(i / 4 / w) > 36) { y = Math.floor(i / 4 / w); break; }
+        out.push({ m: tuner.state.midi, n: r.strikes, t: r.since, s: r.state, h: 1 - (y - 44) / (c.height - 84) });
+        if (performance.now() - t0 > 18500) { clearInterval(id); done(out); }
+      }, 80);
+    }));
+    for (const [i, [m]] of seq.entries()) {
+      const v = rows.filter(r => r.n === i + 1), on = v.find(r => r.m === m), after = v.filter(r => r.t > 0.7), low = Math.min(...after.map(r => r.h)), live = Math.max(0, ...after.filter(r => r.s === 'ok').map(r => r.t));
+      check(on && on.t < 0.65 && after.every(r => r.m === m), `${T.noteName(m)} played: moved there ${on ? on.t.toFixed(2) + ' s after the strike' : 'NEVER'}`);
+      check(low > 0.9, `${T.noteName(m)}: graph never below ${(low * 100).toFixed(0)}% height from 0.7 s to ${Math.max(...after.map(r => r.t)).toFixed(1)} s (still being read at ${live.toFixed(1)} s)`);
+    }
+    await p.click('#b-auto'); check((await p.textContent('#i-auto')) === 'Manual note', 'Auto button turns it off'); await p.reload(); check((await p.textContent('#i-auto')) === 'Manual note', 'and it stays off');
+    await p.evaluate(() => { const s = JSON.parse(localStorage.getItem('piano-tuner-now')); delete s.autoSet; s.auto = 'off'; localStorage.setItem('piano-tuner-now', JSON.stringify(s)); }); await p.goto('about:blank'); await p.goto(url);
+    check((await p.textContent('#i-auto')) === 'Auto any', 'settings from before this change get Auto on'); check(!errors.length, 'no page errors ' + errors); await b.close();
+  };
   const refused = async () => { const b = await chromium.launch(); const p = await b.newPage({ viewport: { width: 390, height: 844 } }); await p.goto(url); await p.click('#listen'); await p.waitForTimeout(500); const t = await p.textContent('#mic-note'); check(/isn’t available|No microphone/.test(t), 'no microphone: ' + t); await p.click('#practice'); await p.waitForTimeout(1200); check(await p.evaluate(() => tuner.reading.state === 'ok'), 'page still works without it'); await b.close(); };
   const flatPiano = async () => { // flatness check on four notes, then over-pull; and Lock
     const f = path.join(out, 'flat.wav'), seq = [[24, -40], [28, -44], [31, -38], [36, -42]];
@@ -78,6 +102,6 @@ const join = xs => { const o = new Float32Array(xs.reduce((a, x) => a + x.length
     await p.click('#b-settings'); await p.click('#over'); await p.click('#settings .back'); await p.evaluate(() => document.querySelector('#note').click()); await p.click('#octs button:nth-child(5)'); await p.click('#names button:nth-child(10)'); await p.click('#b-lock');
     await p.waitForFunction(() => Math.abs(tuner.state.offset - 6) < 0.2, null, { timeout: 8000 }).catch(() => {}); const o = await p.evaluate(() => tuner.state.offset); check(Math.abs(o - 6) < 0.2, `Lock on a note 6 cents sharp gives offset ${o}`); check(!errors.length, 'no page errors ' + errors); await b.close();
   };
-  await Promise.all([hearing('on'), hearing('none'), measuring(), flatPiano(), likeTheApp(), screens(), refused()]);
+  await Promise.all([hearing('on'), hearing('none'), measuring(), flatPiano(), likeTheApp(), fading(), screens(), refused()]);
   server.close(); console.log(failed ? failed + ' failed' : 'all passed'); process.exit(failed ? 1 : 0);
 })();
