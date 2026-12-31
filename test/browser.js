@@ -60,7 +60,7 @@ const join = xs => { const o = new Float32Array(xs.reduce((a, x) => a + x.length
     const f = path.join(out, 'flat.wav'), seq = [[24, -40], [28, -44], [31, -38], [36, -42]];
     wav(f, join([...seq.map(([m, c], i) => Synth.strike({ midi: m, f1: A.f1of(m, c), B: A.B[m - 21], seconds: 2.2, lead: i ? 0.4 : 3, noiseDb: -55, seed: m })), Synth.strike({ midi: 69, f1: A.f1of(69, 6), B: A.B[48], seconds: 3, lead: 2, noiseDb: -55 })]));
     const b = await launch(f), p = await b.newPage({ viewport: { width: 390, height: 844 } }), errors = []; p.on('pageerror', e => errors.push(e.message)); await p.goto(url); await p.click('#listen'); await p.waitForTimeout(400);
-    await p.click('#b-settings'); await p.click('#pre-start'); await p.waitForTimeout(3600); await p.screenshot({ path: out + '/phone-flat.png' });
+    await p.click('#b-settings'); await p.click('#pre-start'); await p.waitForFunction(() => tuner.job?.at === 1, null, { timeout: 8000 }); await p.waitForTimeout(150); check((await p.textContent('#read strong')) === '–', 'no leftover reading while waiting for the next note'); await p.screenshot({ path: out + '/phone-flat.png' });
     await p.waitForFunction(() => Object.keys(tuner.state.pre).length >= 4, null, { timeout: 15000 }).catch(() => {});
     const pre = await p.evaluate(() => tuner.state.pre); for (const [m, c] of seq) check(Math.abs(pre[m] - c) < 0.5, `flatness of ${T.noteName(m)}: ${pre[m]?.toFixed(2)}, true ${c}`);
     await p.click('#act button:last-child'); const st = await p.evaluate(() => ({ over: tuner.state.over, m: tuner.state.midi, info: document.getElementById('i-curve').textContent }));

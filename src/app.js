@@ -181,6 +181,7 @@
   }
   function report(r) {
     const box = $('read'), big = box.firstElementChild, small = box.lastElementChild, name = T.noteName(S.midi);
+    if ((job?.kind === 'measure' || job?.kind === 'pre') && engine?.strikes === job.strikes) r = { state: 'listening' }; // the last note may still be ringing
     const several = r.strings?.length > 1, live = r.state === 'ok' && r.cents !== undefined;
     const c = live ? r.cents : r.held?.cents, tight = near(S.midi);
     let b = '–', s = '', good = false, old = false;
