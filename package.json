@@ -1,0 +1,14 @@
+{
+  "name": "piano-tuner",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A piano tuner that runs in the browser and listens through the microphone",
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "test": "node --test test/tuning.test.js test/engine.test.js test/notes.test.js",
+    "test:browser": "node test/browser.js"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}
